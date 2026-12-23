@@ -6,10 +6,13 @@
 # back with --revert.
 #
 # Usage: pi-tune.sh [--report|--apply|--list|--revert TS] [options]
+#
+# --report --json and --apply --ids are the scripted interface; Pi-Fleet's
+# Tune tab is built on them.
 
 set -uo pipefail
 
-PI_TUNE_VERSION="1.0.0"
+PI_TUNE_VERSION="1.1.0"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHECK_DIR="${PI_TUNE_CHECK_DIR:-$SCRIPT_DIR/checks}"
 LIB_DIR="$SCRIPT_DIR/lib"
@@ -23,6 +26,10 @@ VERBOSE=0
 ONLY=""
 REVERT_TS=""
 FLEET=""
+JSON_OUT=0
+IDS=""
+LOCK_FILE="${PI_TUNE_LOCK:-/run/pi-tune.lock}"
+LOCK_HELD=0
 
 # shellcheck source=lib/util.sh
 . "$LIB_DIR/util.sh"
@@ -237,7 +244,8 @@ print_report() {
     # output, which is how a `grep '^  \['` came back one row short - the reset
     # after a Why/Effect block landed at the head of the next finding.
     # Blanked locally, which bash's dynamic scope carries into state_label.
-    if [[ ! -t 1 ]]; then
+    # PI_TUNE_COLOR=1 says the reader renders escapes (Pi-Fleet's terminal pane).
+    if [[ ! -t 1 && ${PI_TUNE_COLOR:-0} != 1 ]]; then
         local C_BLD='' C_DIM='' C_OFF='' C_GRN='' C_YEL='' C_RED=''
     fi
     printf '\n%spi-tune %s%s\n\n' "$C_BLD" "$PI_TUNE_VERSION" "$C_OFF"
@@ -266,6 +274,88 @@ print_report() {
         printf '  Re-run with %s--apply%s to choose which to make.\n' "$C_BLD" "$C_OFF"
     printf '\n'
     return 0
+}
+
+# json_report — print_report's findings as one JSON object, plus the probe and
+# the rollback points, for callers that parse rather than read (Pi-Fleet).
+# States are words, not detect's return codes, so a caller never has to know
+# that 2 means N/A.
+json_report() {
+    local id st first=1 d u applied whole
+    printf '{"version":%s,"host":%s,"ts":%s,' "$(json_str "$PI_TUNE_VERSION")" "$(json_str "$(hostname)")" "$(date +%s)"
+    printf '"probe":{"model":%s,"gen":%s,"distro":%s,"armbian":%s,"ram_mb":%s,"root":%s,"root_fs":%s,"root_media":%s,' \
+        "$(json_str "$PI_MODEL")" "$(json_str "$PI_GEN")" "$(json_str "${DISTRO_PRETTY:-}")" "${IS_ARMBIAN:-0}" \
+        "${RAM_MB:-0}" "$(json_str "${ROOT_SRC:-}")" "$(json_str "${ROOT_FSTYPE:-}")" "$(json_str "${ROOT_MEDIA:-}")"
+    printf '"firmware":%s,"sdr":%s,"mlat":%s,"docker":%s,"guarding":[' \
+        "$(json_str "${CONFIG_TXT:-}")" "$(json_str "${SDR_TYPE:-}")" "${DOES_MLAT:-0}" "${HAS_DOCKER:-0}"
+    for u in "${CRITICAL_UNITS[@]:-}"; do
+        [[ -n $u ]] || continue
+        [[ $first -eq 1 ]] || printf ','; first=0
+        json_str "$u"
+    done
+    printf ']},"checks":['
+    first=1
+    while read -r id; do
+        [[ -n $id ]] || continue
+        st=$(registry_state "$id")
+        [[ $first -eq 1 ]] || printf ','; first=0
+        printf '{"id":%s,"title":%s,"risk":%s,"state":%s,"why":%s,"impact":%s}' \
+            "$(json_str "$id")" "$(json_str "$(registry_get "$id" title)")" "$(json_str "$(registry_get "$id" risk)")" \
+            "$(json_str "$(case $st in 0) echo ok ;; 1) echo tune ;; *) echo na ;; esac)")" \
+            "$(json_str "$(registry_get "$id" why)")" "$(json_str "$(registry_get "$id" impact)")"
+    done < <(registry_ids)
+    # Rollback points still worth offering: newest first, fully reverted runs left out.
+    printf '],"rollbacks":['
+    first=1
+    while IFS= read -r d; do
+        [[ -n $d && -r "$d/applied.list" ]] || continue
+        [[ -e "$d/reverted" ]] && continue
+        applied=""
+        while read -r id; do
+            [[ -n $id ]] || continue
+            if [[ -e "$d/modules/$id/reverted" ]]; then applied+="$id(reverted) "; else applied+="$id "; fi
+        done < "$d/applied.list"
+        whole=false; grep -qs '^schema=2$' "$d/manifest" || whole=true
+        [[ $first -eq 1 ]] || printf ','; first=0
+        printf '{"ts":%s,"applied":%s,"whole_run_only":%s}' "$(json_str "$(basename "$d")")" "$(json_str "${applied% }")" "$whole"
+    done < <(find "$BACKUP_ROOT" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -r | head -n 20)
+    printf ']}\n'
+}
+
+# take_lock — one writing run per host, whoever starts it: a shell, the menu,
+# cron or Pi-Fleet. Held until the process exits. Dry runs write nothing and
+# don't take it.
+take_lock() {
+    [[ $LOCK_HELD -eq 1 ]] && return 0
+    if ! have flock; then warn "flock not found; running without a lock"; return 0; fi
+    exec 9>"$LOCK_FILE" || die "cannot open $LOCK_FILE"
+    flock -n 9 || die "another pi-tune run is in progress on this host"
+    LOCK_HELD=1
+}
+
+# non_interactive — nobody is there to answer a dialog. A dialog's "no" is then
+# just stdin at EOF, so anything that would ask decides on its own instead.
+non_interactive() { [[ $ASSUME_YES -eq 1 || -n $IDS ]]; }
+
+# ids_selected — the --ids list, checked against the registry. Unknown ids are
+# an error (rc 2): the caller asked for something this version doesn't have. An
+# id that is already OK or N/A is skipped with a note, since state can change
+# between a report and an apply.
+ids_selected() {
+    local -a want=() out=()
+    local id bad=0
+    IFS=',' read -ra want <<< "$IDS"
+    for id in ${want[@]+"${want[@]}"}; do
+        id=${id// /}
+        [[ -n $id ]] || continue
+        if ! registry_has "$id"; then err "unknown check: $id"; bad=1; continue; fi
+        if [[ $(registry_state "$id") -ne 1 ]]; then
+            warn "skipping $id: nothing to change (already done or not applicable)"; continue
+        fi
+        out+=("$id")
+    done
+    [[ $bad -eq 0 ]] || return 2
+    [[ ${#out[@]} -eq 0 ]] || printf '%s\n' "${out[@]}"
 }
 
 # --- apply ------------------------------------------------------------------
@@ -308,6 +398,17 @@ do_apply() {
     local -a pending=() items=()
     mapfile -t pending < <(registry_tunables)
     mapfile -t items   < <(registry_checklist_rows)
+
+    # --ids first: an unknown id is an error even on a host with nothing pending.
+    if [[ -n $IDS ]]; then
+        local sel_out
+        local -a picked=()
+        sel_out=$(ids_selected) || return 2
+        [[ -n $sel_out ]] && mapfile -t picked <<< "$sel_out"
+        info "--ids: ${#picked[@]} change(s) selected"
+        apply_ids ${picked[@]+"${picked[@]}"}
+        return
+    fi
 
     if [[ ${#pending[@]} -eq 0 ]]; then
         info "nothing to do — everything detected is already in good shape"
@@ -375,6 +476,7 @@ do_apply() {
 apply_ids() {
     local -a chosen=("$@")
     [[ ${#chosen[@]} -gt 0 ]] || { info "nothing selected"; return 0; }
+    [[ $DRY_RUN -eq 1 ]] || take_lock
     new_backup_dir
     health_snapshot
 
@@ -413,6 +515,14 @@ apply_ids() {
     info "applied ${#applied[@]} of ${#chosen[@]} change(s)"
 
     if ! health_verify; then
+        # Without someone to ask, a failed gate rolls back: the guarded units are
+        # the ones that cut off the person who'd otherwise fix it (ssh, tailscale,
+        # DNS on a resolver).
+        if non_interactive; then
+            err "rolling back this run (non-interactive)"
+            do_revert "$(basename "$BACKUP_DIR")"
+            return 1
+        fi
         if ui_yesno "Health check failed" "A service that was running before is now down.\n\nRoll back everything from this run?"; then
             do_revert "$(basename "$BACKUP_DIR")"
             return 1
@@ -652,6 +762,7 @@ do_revert() {
         dir="$BACKUP_ROOT/$ts"
     fi
     [[ -n $dir && -d $dir ]] || die "no such rollback point: $ts"
+    take_lock
 
     info "reverting from $dir"
 
@@ -966,6 +1077,9 @@ pi-tune $PI_TUNE_VERSION — Raspberry Pi optimization auditor
   --rollbacks         List available rollback points
   --list              List all known checks and exit
   --only ID[,ID...]   Restrict to specific check IDs
+  --ids ID[,ID...]    With --apply: apply exactly these, no checklist or prompts;
+                      a failed health check then rolls back without asking
+  --json              With --report: the findings as one JSON object
   --no-tui            Force plain-text output
   --fleet h1,h2       SSH to each host and print its report
   -v, --verbose       Show N/A checks and debug output
@@ -988,6 +1102,8 @@ main() {
             --no-tui)    NO_TUI=1 ;;
             --only)      ONLY="${2:-}"; shift ;;
             --fleet)     MODE=fleet; FLEET="${2:-}"; shift ;;
+            --ids)       IDS="${2:-}"; shift ;;
+            --json)      JSON_OUT=1 ;;
             -v|--verbose) VERBOSE=1 ;;
             -h|--help)   usage; exit 0 ;;
             *)           die "unknown option: $1 (try --help)" ;;
@@ -996,6 +1112,9 @@ main() {
     done
 
     [[ -d $CHECK_DIR ]] || die "check directory not found: $CHECK_DIR"
+    [[ -z $IDS || $MODE == apply ]] || die "--ids only works with --apply"
+    [[ $JSON_OUT -eq 0 || $MODE == report ]] || die "--json only works with --report"
+    [[ $MODE != revert || $REVERT_TS =~ ^([0-9]{8}-[0-9]{6}|last)$ ]] || die "bad rollback point: $REVERT_TS"
 
     if [[ $MODE == fleet ]]; then
         [[ -n $FLEET ]] || die "--fleet needs a host list"
@@ -1022,7 +1141,7 @@ main() {
             done < <(registry_ids)
             ;;
         report)
-            print_report
+            if [[ $JSON_OUT -eq 1 ]]; then json_report; else print_report; fi
             ;;
         auto)
             # The menu is the default only when there is a terminal and a

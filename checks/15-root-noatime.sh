@@ -45,6 +45,19 @@ check_apply() {
     # Refuse to install a mangled fstab.
     awk '!/^[[:space:]]*#/ && NF>=4 && $2=="/"' "$tmp" | grep -q . || { err "rewrite lost the root entry"; rm -f "$tmp"; return 1; }
 
+    # findmnt --verify on both files: refuse if the rewrite has more errors than
+    # the original. Compared, not absolute, so an entry that is already broken
+    # (an unplugged USB disk) doesn't block the change.
+    if have findmnt; then
+        local before after
+        before=$(findmnt --verify --tab-file /etc/fstab 2>&1 | grep -c '\[E\]')
+        after=$(findmnt --verify --tab-file "$tmp" 2>&1 | grep -c '\[E\]')
+        if [[ $after -gt $before ]]; then
+            err "rewritten fstab fails findmnt --verify ($before -> $after errors); refusing"
+            rm -f "$tmp"; return 1
+        fi
+    fi
+
     install_file "$tmp" /etc/fstab 0644 || return 1
     run mount -o remount /
     return 0

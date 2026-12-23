@@ -5,7 +5,9 @@
 
 # --- output -----------------------------------------------------------------
 
-if [[ -t 2 ]]; then
+# PI_TUNE_COLOR=1 keeps colours when output goes to a file: Pi-Fleet's terminal
+# pane runs pi-tune with its output in a log and renders the escapes.
+if [[ -t 2 || ${PI_TUNE_COLOR:-0} == 1 ]]; then
     C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_GRN=$'\033[32m'
     C_DIM=$'\033[2m';  C_BLD=$'\033[1m';  C_OFF=$'\033[0m'
 else
@@ -129,6 +131,16 @@ write_drop_in() {
 # --- systemd ----------------------------------------------------------------
 
 unit_exists() { systemctl list-unit-files --no-legend "$1" 2>/dev/null | grep -q .; }
+# json_str <text> — text as a JSON string literal. Control characters other than
+# newline and tab are dropped; a stray colour escape in a why line must not
+# become invalid JSON.
+json_str() {
+    local s=$1
+    s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}
+    s=$(printf '%s' "$s" | tr -d '\000-\037')
+    printf '"%s"' "$s"
+}
+
 unit_active() { systemctl is-active --quiet "$1" 2>/dev/null; }
 unit_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 

@@ -130,7 +130,8 @@ probe_host() {
     CRITICAL_UNITS=()
     for u in ssh.service sshd.service tailscaled.service docker.service \
              readsb.service airspy_adsb.service piaware.service lighttpd.service \
-             nginx.service systemd-networkd.service NetworkManager.service; do
+             nginx.service systemd-networkd.service NetworkManager.service \
+             pihole-FTL.service unbound.service Pi-Fleet-agent.service Pi-Fleet-tune.service; do
         unit_active "$u" && CRITICAL_UNITS+=("$u")
     done
 }

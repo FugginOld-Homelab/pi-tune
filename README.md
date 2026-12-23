@@ -18,6 +18,8 @@ sudo ./pi-tune.sh --apply --yes            # non-interactive, low-risk items onl
 sudo ./pi-tune.sh --rollbacks              # list rollback points
 sudo ./pi-tune.sh --revert last            # undo the most recent run
 ./pi-tune.sh --fleet rpi5b,pi3a,pi3b       # SSH out and collect reports
+./pi-tune.sh --report --json               # findings, probe and rollback points as JSON
+sudo ./pi-tune.sh --apply --ids journald-cap,zram-swap   # exactly these, no prompts
 ```
 
 `--report` and `--list` don't need root. `--apply` does, unless paired with
@@ -37,6 +39,12 @@ sudo ./pi-tune.sh --revert last            # undo the most recent run
   runs, so a module that dies halfway is still reachable by `--revert`.
 - **Health gate.** Units that were active before the run are re-checked after.
   If one is down, you're offered an automatic rollback.
+- **Rolls back on its own when nobody can answer.** With `--ids` or `--yes`, a
+  failed health gate reverts the run without asking. Guarded units include
+  ssh, tailscaled, docker, the ADS-B stack, and `pihole-FTL`/`unbound` on a
+  resolver.
+- **One writing run at a time.** Applies and reverts hold `/run/pi-tune.lock`,
+  so a run from a shell and one from Pi-Fleet can't overlap.
 - **Diffs on demand.** `--dry-run` routes every file write through `diff -u`, so
   you see the precise change before committing to it.
 

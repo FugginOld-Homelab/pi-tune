@@ -196,6 +196,28 @@ Tars the tree, pipes it over SSH to each host, runs `--report --no-tui` there,
 prints the result, and deletes the copy. Report only, by design — there is no
 remote apply. Needs key-based SSH (`BatchMode=yes`, no password prompts).
 
+## Scripting and Pi-Fleet
+
+```sh
+./pi-tune.sh --report --json                       # no root needed
+sudo ./pi-tune.sh --apply --ids journald-cap       # exactly these ids, no prompts
+sudo ./pi-tune.sh --apply --dry-run --ids zram-swap
+```
+
+`--report --json` prints one object: `probe` (model, distro, root device,
+guarded units), `checks` (id, title, risk, `state` as `tune`/`ok`/`na`, why,
+impact) and `rollbacks` (newest first, fully reverted runs left out).
+
+`--apply --ids` skips the checklist and every prompt. An id that is already OK
+or N/A is skipped with a warning; an unknown id stops the run with exit 2
+before anything is written. If the health gate fails, the run reverts itself.
+`PI_TUNE_COLOR=1` keeps colours when output goes to a file.
+
+[Pi-Fleet](https://github.com/FugginOld-Homelab/Pi-Fleet)'s Tune tab is built
+on exactly these: its agent runs `--report --json`, and its `Pi-Fleet-tune`
+service runs `--apply --ids` and `--revert` as systemd units and streams their
+output to a terminal pane on the page. `tests/pt-json.sh` pins the interface.
+
 ## Verifying on the box
 
 Each change and the single command that proves it landed. Run these yourself
