@@ -26,7 +26,6 @@ mk 20 beta  medium 0 'has "quotes" and a \ backslash'
 mk 30 gamma high   2 'n/a here'
 CHECK_DIR="$cdir"
 BACKUP_ROOT="$root/backups"
-LOCK_FILE="$root/lock"
 have python3 || { echo "ok   (python3 missing, JSON checks skipped)"; exit 0; }
 jq_() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
@@ -83,7 +82,7 @@ chk "rolled back unasked"     "$([ -n "$reverted" ] && echo yes)" yes
 # real run does; let it go so this section starts from a free lock.
 exec 9>&-; LOCK_HELD=0
 if have flock; then
-    exec 8>"$LOCK_FILE"; flock -n 8
+    mkdir -p "$BACKUP_ROOT"; exec 8>"$BACKUP_ROOT/.lock"; flock -n 8
     msg=$( (LOCK_HELD=0; take_lock) 2>&1 ); rc=$?
     chk "second run refused"  "$rc" 1
     chk "says why"            "$(grep -c 'in progress' <<<"$msg")" 1
