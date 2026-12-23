@@ -1,0 +1,20 @@
+name: shellcheck
+on: [push, pull_request]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Lint
+        run: |
+          shellcheck --version
+          shellcheck -x -s bash pi-tune.sh lib/*.sh checks/*.sh tests/*.sh
+      - name: Smoke test (report mode must never need root)
+        run: |
+          bash pi-tune.sh --list
+          bash pi-tune.sh --report --no-tui
+          bash pi-tune.sh --report --json | python3 -m json.tool > /dev/null
+      - name: Unit tests
+        run: bash tests/run.sh
