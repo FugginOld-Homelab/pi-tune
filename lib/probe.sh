@@ -134,6 +134,28 @@ probe_host() {
              pihole-FTL.service unbound.service Pi-Fleet-agent.service Pi-Fleet-tune.service; do
         unit_active "$u" && CRITICAL_UNITS+=("$u")
     done
+
+    # --- containers to guard -------------------------------------------------
+    # A resolver often runs Pi-hole and unbound as containers, which the unit
+    # list can't see: docker.service stays active whether or not they come
+    # back. So every container running now must be running after. Without
+    # access to the socket (an unprivileged --report) the list is just empty.
+    CRITICAL_CONTAINERS=()
+    if [[ $HAS_DOCKER -eq 1 ]]; then
+        local c
+        while read -r c; do
+            [[ -n $c ]] && CRITICAL_CONTAINERS+=("$c")
+        done < <(docker ps --format '{{.Names}}' 2>/dev/null | sort)
+    fi
+}
+
+# guard_list — everything the health gate watches, as one display list.
+guard_list() {
+    local c out="${CRITICAL_UNITS[*]:-}"
+    for c in "${CRITICAL_CONTAINERS[@]:-}"; do
+        [[ -n $c ]] && out+="${out:+ }$c(container)"
+    done
+    printf '%s' "${out:-none}"
 }
 
 probe_summary() {
@@ -145,6 +167,6 @@ probe_summary() {
         "Firmware   : ${CONFIG_TXT:-none found}" \
         "SDR        : ${SDR_TYPE:-none}$([[ $DOES_MLAT -eq 1 ]] && echo ' (MLAT workload detected)')" \
         "Docker     : $([[ $HAS_DOCKER -eq 1 ]] && echo yes || echo no)" \
-        "Guarding   : $(printf '%s' "${CRITICAL_UNITS[*]:-none}" |
+        "Guarding   : $(guard_list |
             fold -s -w 55 | sed '2,$s/^/             /')"
 }

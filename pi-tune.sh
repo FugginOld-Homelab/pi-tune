@@ -292,6 +292,11 @@ json_report() {
         [[ $first -eq 1 ]] || printf ','; first=0
         json_str "$u"
     done
+    for u in "${CRITICAL_CONTAINERS[@]:-}"; do
+        [[ -n $u ]] || continue
+        [[ $first -eq 1 ]] || printf ','; first=0
+        json_str "$u (container)"
+    done
     printf ']},"checks":['
     first=1
     while read -r id; do
@@ -377,25 +382,48 @@ new_backup_dir() {
     fi
 }
 
+# What the gate compares against; set by health_snapshot just before a run.
+declare -a ACTIVE_BEFORE=() CONTAINERS_BEFORE=()
+
 health_snapshot() {
     local u
     ACTIVE_BEFORE=()
     for u in "${CRITICAL_UNITS[@]:-}"; do
         [[ -n $u ]] && ACTIVE_BEFORE+=("$u")
     done
+    CONTAINERS_BEFORE=()
+    for u in "${CRITICAL_CONTAINERS[@]:-}"; do
+        [[ -n $u ]] && CONTAINERS_BEFORE+=("$u")
+    done
 }
 
+# health_verify — every unit and container that was running before still is.
+# Containers get a grace period: a change that restarts docker bounces them,
+# and a restart policy brings them back a few seconds later, not instantly.
 health_verify() {
-    local u broken=()
+    local u broken=() down=() waited=0 limit=${PI_TUNE_CONTAINER_WAIT:-60}
     for u in "${ACTIVE_BEFORE[@]:-}"; do
         [[ -n $u ]] || continue
         unit_active "$u" || broken+=("$u")
     done
+    while :; do
+        down=()
+        for u in "${CONTAINERS_BEFORE[@]:-}"; do
+            [[ -n $u ]] || continue
+            container_running "$u" || down+=("$u")
+        done
+        [[ ${#down[@]} -eq 0 || $waited -ge $limit ]] && break
+        [[ $waited -eq 0 ]] && info "waiting up to ${limit}s for container(s) to come back: ${down[*]}"
+        sleep 5; waited=$((waited + 5))
+    done
+    for u in "${down[@]:-}"; do
+        [[ -n $u ]] && broken+=("$u(container)")
+    done
     if [[ ${#broken[@]} -gt 0 ]]; then
-        err "these units were running before and are not now: ${broken[*]}"
+        err "these were running before and are not now: ${broken[*]}"
         return 1
     fi
-    info "health gate passed (${#ACTIVE_BEFORE[@]} unit(s) still active)"
+    info "health gate passed (${#ACTIVE_BEFORE[@]} unit(s), ${#CONTAINERS_BEFORE[@]} container(s) still running)"
     return 0
 }
 
