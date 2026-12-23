@@ -43,7 +43,7 @@ sudo ./pi-tune.sh --apply --ids journald-cap,zram-swap   # exactly these, no pro
   failed health gate reverts the run without asking. Guarded units include
   ssh, tailscaled, docker, the ADS-B stack, and `pihole-FTL`/`unbound` on a
   resolver.
-- **One writing run at a time.** Applies and reverts hold `/run/pi-tune.lock`,
+- **One writing run at a time.** Applies and reverts hold a lock in the backup folder,
   so a run from a shell and one from Pi-Fleet can't overlap.
 - **Diffs on demand.** `--dry-run` routes every file write through `diff -u`, so
   you see the precise change before committing to it.

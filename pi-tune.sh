@@ -28,7 +28,6 @@ REVERT_TS=""
 FLEET=""
 JSON_OUT=0
 IDS=""
-LOCK_FILE="${PI_TUNE_LOCK:-/run/pi-tune.lock}"
 LOCK_HELD=0
 
 # shellcheck source=lib/util.sh
@@ -325,10 +324,16 @@ json_report() {
 # take_lock — one writing run per host, whoever starts it: a shell, the menu,
 # cron or Pi-Fleet. Held until the process exits. Dry runs write nothing and
 # don't take it.
+# The lock lives in BACKUP_ROOT, beside what it protects: every writing run
+# already has to be able to write there, and a test that points BACKUP_ROOT at
+# a temp dir gets its own lock for free. find -type d in the rollback listings
+# never sees it.
 take_lock() {
     [[ $LOCK_HELD -eq 1 ]] && return 0
     if ! have flock; then warn "flock not found; running without a lock"; return 0; fi
-    exec 9>"$LOCK_FILE" || die "cannot open $LOCK_FILE"
+    local lock="${PI_TUNE_LOCK:-$BACKUP_ROOT/.lock}"
+    mkdir -p "$(dirname "$lock")" || die "cannot create $(dirname "$lock")"
+    exec 9>"$lock" || die "cannot open $lock"
     flock -n 9 || die "another pi-tune run is in progress on this host"
     LOCK_HELD=1
 }
